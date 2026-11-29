@@ -18,6 +18,49 @@ Local knowledge vault and MCP server for web documentation sites and local Markd
 - **Hardened 2-tool MCP server:** Exposes `query` (strictly read-only SQLite authorizer, 5s timeout, row/byte caps) and `manage` (Private-origin-guarded URL and canonicalized path validation) over Streamable HTTP (`/mcp`) or `stdio`.
 - **Self-contained runtime:** Single Rust binary with bundled SQLite and `rust-embed` offline Web UI (Sources, Knowledge Browser, Changes & Health, SQL Explorer).
 
+## Web UI
+
+Launch the embedded offline Web UI with `citadel ui` (or open `http://127.0.0.1:4317` with `citadel serve` / Docker):
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="Docs/assets/screenshots/sources-dark.png">
+        <img src="Docs/assets/screenshots/sources-light.png" alt="Citadel Sources view showing KPI cards and indexed web and local sources">
+      </picture>
+      <br />
+      <strong>Sources</strong> — Track web docs and local Markdown folders, page counts, word totals, and one-click Syncs.
+    </td>
+    <td width="50%" valign="top">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="Docs/assets/screenshots/browser-dark.png">
+        <img src="Docs/assets/screenshots/browser-light.png" alt="Citadel Knowledge Browser view with FTS5 search and structured Markdown sections">
+      </picture>
+      <br />
+      <strong>Knowledge Browser</strong> — Filter by source or status, search with FTS5, and inspect heading-level sections or raw Markdown.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="Docs/assets/screenshots/changes-dark.png">
+        <img src="Docs/assets/screenshots/changes-light.png" alt="Citadel Changes and Health view with unified diff viewer and stale or error pages">
+      </picture>
+      <br />
+      <strong>Changes &amp; Health</strong> — Review unified diffs from recent Syncs alongside stale or failing pages.
+    </td>
+    <td width="50%" valign="top">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="Docs/assets/screenshots/sql-dark.png">
+        <img src="Docs/assets/screenshots/sql-light.png" alt="Citadel SQL Explorer view running a read-only SQLite query with preset pills">
+      </picture>
+      <br />
+      <strong>SQL Explorer</strong> — Run read-only SQLite + FTS5 queries through the same guarded engine used by MCP.
+    </td>
+  </tr>
+</table>
+
 ## Resource Usage
 
 Measured on an M1 Pro Mac with a real docs site (500 pages of dlthub docs):
