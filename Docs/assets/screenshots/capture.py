@@ -571,6 +571,7 @@ def capture_all(output_dir: Path) -> list[Path]:
         tmp_path = Path(tmp_dir)
         env = os.environ.copy()
         env["CITADEL_HOME"] = str(tmp_path)
+        env["CITADEL_NO_UPDATE_CHECK"] = "1"
 
         db_path = tmp_path / "vault.db"
         schema_path = repo_root / "src" / "db" / "schema.sql"
