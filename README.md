@@ -3,9 +3,9 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/MaximeBeretvas/citadel/actions/workflows/ci.yml?query=branch%3Amain"><img src="https://img.shields.io/github/actions/workflow/status/MaximeBeretvas/citadel/ci.yml?branch=main&label=CI" alt="CI status" /></a>
-  <a href="https://github.com/MaximeBeretvas/citadel/releases/latest"><img src="https://img.shields.io/github/v/release/MaximeBeretvas/citadel" alt="Latest release" /></a>
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/MaximeBeretvas/citadel" alt="License: Apache-2.0" /></a>
+  <a href="https://github.com/mberetvas/citadel/actions/workflows/ci.yml?query=branch%3Amain"><img src="https://img.shields.io/github/actions/workflow/status/mberetvas/citadel/ci.yml?branch=main&label=CI" alt="CI status" /></a>
+  <a href="https://github.com/mberetvas/citadel/releases/latest"><img src="https://img.shields.io/github/v/release/mberetvas/citadel" alt="Latest release" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/mberetvas/citadel" alt="License: Apache-2.0" /></a>
   <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Linux-lightgrey" alt="Platforms: macOS and Linux" />
 </p>
 
@@ -79,10 +79,10 @@ Method, every scenario, and caveats (measured on `v0.1.0`): [Docs/resource-usage
 Install the `citadel` binary straight from GitHub with Cargo. Requires a Rust toolchain ([`rustup`](https://rustup.rs/)); SQLite is bundled, so no system `sqlite3` library is needed.
 
 ```bash
-cargo install --git https://github.com/MaximeBeretvas/citadel --locked
+cargo install --git https://github.com/mberetvas/citadel --locked
 
 # Lite build: no headless-browser support (smaller binary, no Chrome needed)
-cargo install --git https://github.com/MaximeBeretvas/citadel --locked --no-default-features
+cargo install --git https://github.com/mberetvas/citadel --locked --no-default-features
 ```
 
 The default build includes the `chrome` feature, so Sources added with `--render-js` can crawl sites whose navigation is built by JavaScript. Those crawls need Google Chrome or Chromium installed (or `CHROME_URL` pointing at a running instance); Citadel launches a private headless browser only while such a crawl runs, so other Sources and the idle daemon never start one. On Linux, see [Troubleshooting `render_js` on Linux](#troubleshooting-render_js-on-linux) if those Syncs fail with `No usable sandbox!`.
@@ -99,13 +99,13 @@ citadel daemon install
 
 ### Prebuilt Binaries (macOS & Linux)
 
-Every [GitHub Release](https://github.com/MaximeBeretvas/citadel/releases) ships a `citadel` binary built with the default features (including `chrome`) for macOS (Apple Silicon `aarch64-apple-darwin`, Intel `x86_64-apple-darwin`) and Linux (`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`; glibc 2.35+), plus a `checksums.sha256` manifest. No Rust toolchain needed:
+Every [GitHub Release](https://github.com/mberetvas/citadel/releases) ships a `citadel` binary built with the default features (including `chrome`) for macOS (Apple Silicon `aarch64-apple-darwin`, Intel `x86_64-apple-darwin`) and Linux (`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`; glibc 2.35+), plus a `checksums.sha256` manifest. No Rust toolchain needed:
 
 ```bash
-V=v0.5.0                  # release tag
+V=v0.5.1                  # release tag
 T=aarch64-apple-darwin    # your target, from the list above
-curl -LO https://github.com/MaximeBeretvas/citadel/releases/download/$V/citadel-$V-$T.tar.gz
-curl -LO https://github.com/MaximeBeretvas/citadel/releases/download/$V/checksums.sha256
+curl -LO https://github.com/mberetvas/citadel/releases/download/$V/citadel-$V-$T.tar.gz
+curl -LO https://github.com/mberetvas/citadel/releases/download/$V/checksums.sha256
 shasum -a 256 -c --ignore-missing checksums.sha256   # Linux: sha256sum -c --ignore-missing checksums.sha256
 mkdir -p ~/.local/bin
 tar xzf citadel-$V-$T.tar.gz && install -m 755 citadel ~/.local/bin/
