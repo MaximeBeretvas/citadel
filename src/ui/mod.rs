@@ -1025,6 +1025,60 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn ui_assets_include_modernized_ux_and_responsive_controls() {
+        let vault_dir = tempdir().expect("vault tempdir");
+        let app = build_router(VaultConfig::new(vault_dir.path()));
+
+        let index_html = get_asset_text(&app, "/").await;
+        for expected in [
+            "popovertarget=\"update-popover\"",
+            "id=\"confirm-delete-dialog\"",
+            "id=\"btn-toggle-diff-wrap\"",
+            "id=\"btn-copy-diff\"",
+            "id=\"health-source-select\"",
+            "id=\"health-status-select\"",
+            "id=\"health-search-input\"",
+            "id=\"btn-copy-sql-csv\"",
+            "id=\"btn-download-sql-json\"",
+            "class=\"schema-details\"",
+        ] {
+            assert!(
+                index_html.contains(expected),
+                "index.html missing `{expected}`"
+            );
+        }
+
+        let style_css = get_asset_text(&app, "/style.css").await;
+        for expected in [
+            "container-type: inline-size",
+            "@container",
+            ".md-prose",
+            "@starting-style",
+        ] {
+            assert!(
+                style_css.contains(expected),
+                "style.css missing `{expected}`"
+            );
+        }
+        assert_eq!(
+            style_css.matches(".topbar-actions {").count(),
+            1,
+            "style.css must declare `.topbar-actions` once"
+        );
+
+        let app_js = get_asset_text(&app, "/app.js").await;
+        for expected in [
+            "renderMarkdown",
+            "formatRelativeTime",
+            "filterHealthPages",
+            "exportSqlCsv",
+            "exportSqlJson",
+        ] {
+            assert!(app_js.contains(expected), "app.js missing `{expected}`");
+        }
+    }
+
+    #[tokio::test]
     async fn assets_contain_zero_external_cdn_links() {
         let vault_dir = tempdir().expect("vault tempdir");
         let app = build_router(VaultConfig::new(vault_dir.path()));
