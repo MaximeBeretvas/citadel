@@ -3,6 +3,7 @@
 
   const VALID_VIEWS = ["sources", "browser", "changes", "sql"];
   const THEME_STORAGE_KEY = "citadel-theme";
+  const HEALTH_PAGE_SIZE = 50;
 
   const SQL_PRESETS = [
     {
@@ -30,13 +31,22 @@
   const state = {
     view: "sources",
     sources: [],
-    confirmDeleteId: null,
+    pendingDeleteSource: null,
     browserPages: [],
     selectedPageId: null,
+    currentPageDetail: null,
     detailMode: "sections",
+    renderFormat: "rendered",
     changesRows: [],
     selectedChangePageId: null,
+    currentDiffText: "",
+    diffWrap: false,
+    healthPages: [],
+    healthTruncated: false,
+    filteredHealthPages: [],
+    healthPageIdx: 0,
     sqlHasRun: false,
+    lastSqlResult: null,
     addSourceKind: "web",
     browserSearchSeq: 0,
   };
@@ -64,6 +74,37 @@
     const parsed = new Date(iso);
     if (Number.isNaN(parsed.getTime())) return String(iso);
     return parsed.toISOString().replace("T", " ").slice(0, 16) + "Z";
+  }
+
+  function formatRelativeTime(iso) {
+    if (!iso) return "Never";
+    const parsed = new Date(iso);
+    if (Number.isNaN(parsed.getTime())) return String(iso);
+    const diffSecs = Math.max(0, Math.floor((Date.now() - parsed.getTime()) / 1000));
+    if (diffSecs < 60) return "just now";
+    const mins = Math.floor(diffSecs / 60);
+    if (mins < 60) return `${mins}m ago`;
+    const hours = Math.floor(mins / 60);
+    if (hours < 24) return `${hours}h ago`;
+    const days = Math.floor(hours / 24);
+    if (days < 30) return `${days}d ago`;
+    return parsed.toISOString().slice(0, 10);
+  }
+
+  function renderTimeCellContent(iso) {
+    if (!iso) return '<span class="null-val">Never</span>';
+    const exact = formatTimestamp(iso);
+    const rel = formatRelativeTime(iso);
+    return `<span class="mono time-cell" title="${escapeHtml(exact)}">${escapeHtml(rel)}</span>`;
+  }
+
+  async function copyTextToClipboard(text, okMessage) {
+    try {
+      await navigator.clipboard.writeText(String(text || ""));
+      showToast(okMessage);
+    } catch {
+      showToast("Clipboard access unavailable in this browser context", true);
+    }
   }
 
   function renderStatusBadge(status) {
@@ -134,6 +175,174 @@
     return list.truncated ? `${list.pages.length}+` : String(list.pages.length);
   }
 
+  // Zero-dependency XSS-safe Markdown renderer
+  function sanitizeHref(rawUrl) {
+    const trimmed = String(rawUrl || "").trim();
+    if (!trimmed) return "";
+    if (trimmed.startsWith("/") || trimmed.startsWith("#")) return trimmed;
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+        return parsed.toString();
+      }
+    } catch {
+      return "";
+    }
+    return "";
+  }
+
+  function renderInlineMarkdown(raw) {
+    const tokens = [];
+    const stash = (html) => {
+      const key = `\u0000TOK${tokens.length}\u0000`;
+      tokens.push(html);
+      return key;
+    };
+
+    let working = String(raw || "").replace(/`([^`\n]+)`/g, (_, code) =>
+      stash(`<code>${escapeHtml(code)}</code>`)
+    );
+
+    working = working.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, label, url) => {
+      const safeHref = escapeHtml(sanitizeHref(url));
+      const safeLabel = escapeHtml(label);
+      if (!safeHref) return safeLabel;
+      const attrs = safeHref.startsWith("#")
+        ? `href="${safeHref}"`
+        : `target="_blank" rel="noopener noreferrer" href="${safeHref}"`;
+      return stash(`<a ${attrs}>${safeLabel}</a>`);
+    });
+
+    let escaped = escapeHtml(working);
+    escaped = escaped.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+    escaped = escaped.replace(/(^|[\s(])\*([^*\n]+)\*(?=[\s).,!?:;]|$)/g, "$1<em>$2</em>");
+
+    return escaped.replace(/\u0000TOK(\d+)\u0000/g, (_, idx) => tokens[Number(idx)] || "");
+  }
+
+  function renderMarkdownBlocks(segment) {
+    const lines = String(segment || "").split("\n");
+    const out = [];
+    let para = [];
+    let listItems = [];
+    let listTag = null;
+    let quoteLines = [];
+
+    const flushPara = () => {
+      if (!para.length) return;
+      out.push(`<p>${renderInlineMarkdown(para.join(" "))}</p>`);
+      para = [];
+    };
+
+    const flushList = () => {
+      if (!listItems.length || !listTag) return;
+      out.push(`<${listTag}>${listItems.map((item) => `<li>${renderInlineMarkdown(item)}</li>`).join("")}</${listTag}>`);
+      listItems = [];
+      listTag = null;
+    };
+
+    const flushQuote = () => {
+      if (!quoteLines.length) return;
+      out.push(`<blockquote><p>${renderInlineMarkdown(quoteLines.join(" "))}</p></blockquote>`);
+      quoteLines = [];
+    };
+
+    for (const rawLine of lines) {
+      const line = rawLine.trimEnd();
+      const trimmed = line.trim();
+
+      if (!trimmed) {
+        flushPara();
+        flushList();
+        flushQuote();
+        continue;
+      }
+
+      const headingMatch = trimmed.match(/^(#{1,4})\s+(.+)$/);
+      if (headingMatch) {
+        flushPara();
+        flushList();
+        flushQuote();
+        const level = Math.min(4, headingMatch[1].length);
+        out.push(`<h${level}>${renderInlineMarkdown(headingMatch[2])}</h${level}>`);
+        continue;
+      }
+
+      if (/^(?:---|\*\*\*|___)$/.test(trimmed)) {
+        flushPara();
+        flushList();
+        flushQuote();
+        out.push("<hr>");
+        continue;
+      }
+
+      const quoteMatch = trimmed.match(/^(?:>|->)\s?(.*)$/);
+      if (quoteMatch) {
+        flushPara();
+        flushList();
+        quoteLines.push(quoteMatch[1]);
+        continue;
+      }
+      flushQuote();
+
+      const ulMatch = line.match(/^\s*[-*+]\s+(.+)$/);
+      if (ulMatch) {
+        flushPara();
+        if (listTag && listTag !== "ul") flushList();
+        listTag = "ul";
+        listItems.push(ulMatch[1]);
+        continue;
+      }
+
+      const olMatch = line.match(/^\s*\d+\.\s+(.+)$/);
+      if (olMatch) {
+        flushPara();
+        if (listTag && listTag !== "ol") flushList();
+        listTag = "ol";
+        listItems.push(olMatch[1]);
+        continue;
+      }
+
+      flushList();
+      para.push(trimmed);
+    }
+
+    flushPara();
+    flushList();
+    flushQuote();
+    return out.join("");
+  }
+
+  function renderMarkdown(md) {
+    const normalized = String(md || "").replace(/\r\n?/g, "\n");
+    if (!normalized.trim()) {
+      return '<div class="empty-state">Empty section.</div>';
+    }
+
+    const parts = [];
+    const fenceRe = /```([^\n`]*)\n([\s\S]*?)```/g;
+    let lastIdx = 0;
+    let match;
+
+    while ((match = fenceRe.exec(normalized)) !== null) {
+      if (match.index > lastIdx) {
+        parts.push(renderMarkdownBlocks(normalized.slice(lastIdx, match.index)));
+      }
+      const lang = (match[1] || "").trim() || "code";
+      const code = match[2].replace(/\n$/, "");
+      parts.push(
+        `<div class="md-code-wrap"><div class="md-code-header"><span>${escapeHtml(lang)}</span><button type="button" class="btn btn-ghost btn-xs" data-copy-code="1">Copy</button></div><pre class="md-code-pre"><code>${escapeHtml(code)}</code></pre></div>`
+      );
+      lastIdx = fenceRe.lastIndex;
+    }
+
+    if (lastIdx < normalized.length) {
+      parts.push(renderMarkdownBlocks(normalized.slice(lastIdx)));
+    }
+
+    return `<div class="md-prose">${parts.join("")}</div>`;
+  }
+
   // Theme management (supports automatic prefers-color-scheme + persisted override)
   function getEffectiveTheme() {
     const attr = document.documentElement.getAttribute("data-theme");
@@ -160,9 +369,20 @@
 
   function updateThemeButton() {
     const label = el("theme-label");
-    if (!label) return;
+    const toggle = el("theme-toggle");
+    const sun = el("theme-icon-sun");
+    const moon = el("theme-icon-moon");
     const active = getEffectiveTheme();
-    label.textContent = active === "dark" ? "Light Mode" : "Dark Mode";
+    const isDark = active === "dark";
+    const nextText = isDark ? "Light" : "Dark";
+    const actionLabel = isDark ? "Switch to light mode" : "Switch to dark mode";
+    if (label) label.textContent = nextText;
+    if (toggle) {
+      toggle.setAttribute("aria-label", actionLabel);
+      toggle.setAttribute("title", actionLabel);
+    }
+    if (sun) sun.hidden = !isDark;
+    if (moon) moon.hidden = isDark;
   }
 
   function initTheme() {
@@ -200,16 +420,25 @@
     return new URLSearchParams(qIdx >= 0 ? raw.slice(qIdx + 1) : "");
   }
 
-  function navigateToBrowser(sourceId, status) {
-    const cleanSource = sourceId !== null && sourceId !== undefined && sourceId !== "" ? String(sourceId) : "";
+  function navigateToBrowser(sourceId, status, pageId = null) {
+    const cleanSource =
+      sourceId !== null && sourceId !== undefined && sourceId !== ""
+        ? String(sourceId)
+        : "";
     const cleanStatus = VALID_PAGE_STATUSES.includes(status) ? status : "";
+
+    if (pageId !== null && Number.isFinite(Number(pageId))) {
+      state.selectedPageId = Number(pageId);
+    }
 
     const sourceSelect = el("browser-source-select");
     const statusSelect = el("browser-status-select");
     const searchInput = el("browser-search-input");
+    const clearBtn = el("btn-clear-browser-search");
     if (sourceSelect) sourceSelect.value = cleanSource;
     if (statusSelect) statusSelect.value = cleanStatus;
     if (searchInput) searchInput.value = "";
+    if (clearBtn) clearBtn.hidden = true;
 
     const params = new URLSearchParams();
     if (cleanSource) params.set("source", cleanSource);
@@ -261,7 +490,7 @@
     }
   }
 
-  // Version
+  // Version & Native Update Popover Fallback
   async function loadVersion() {
     try {
       const data = await apiRequest("/api/version");
@@ -289,37 +518,6 @@
     } catch {
       // Fail silently if /api/version is unavailable.
     }
-  }
-
-  function initUpdatePopover() {
-    const btn = el("update-badge-btn");
-    const popover = el("update-popover");
-    const wrap = el("update-badge-wrap");
-    if (!btn || !popover || !wrap) return;
-
-    const close = () => {
-      popover.hidden = true;
-      btn.setAttribute("aria-expanded", "false");
-    };
-
-    btn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      const willOpen = popover.hidden;
-      popover.hidden = !willOpen;
-      btn.setAttribute("aria-expanded", String(willOpen));
-    });
-
-    document.addEventListener("click", (e) => {
-      if (!popover.hidden && !wrap.contains(e.target)) {
-        close();
-      }
-    });
-
-    document.addEventListener("keydown", (e) => {
-      if (e.key === "Escape" && !popover.hidden) {
-        close();
-      }
-    });
   }
 
   // View 1: Sources
@@ -355,6 +553,11 @@
     el("kpi-active-pages").textContent = formatNumber(activePages);
     el("kpi-problem-pages").textContent = formatNumber(problemPages);
     el("kpi-total-words").textContent = formatNumber(totalWords);
+
+    const problemCard = el("kpi-problem-card");
+    if (problemCard) {
+      problemCard.classList.toggle("has-problems", problemPages > 0);
+    }
   }
 
   function formatPagesBreakdown(source) {
@@ -386,20 +589,16 @@
       activeHtml = "<span>0</span>";
     }
 
-    let staleOrErrHtml = "";
-    if (stale + errors > 0) {
-      const stalePart =
-        stale > 0
-          ? renderPagesCountButton(s.id, "stale", `${formatNumber(stale)}s`, descId)
-          : "<span>0s</span>";
-      const errorPart =
-        errors > 0
-          ? renderPagesCountButton(s.id, "error", `${formatNumber(errors)}e`, descId)
-          : "<span>0e</span>";
-      staleOrErrHtml = `<span class="muted-meta pages-meta">(${stalePart} / ${errorPart})</span>`;
-    }
+    const staleHtml =
+      stale > 0
+        ? renderPagesCountButton(s.id, "stale", `${formatNumber(stale)} stale`, descId)
+        : "";
+    const errorHtml =
+      errors > 0
+        ? renderPagesCountButton(s.id, "error", `${formatNumber(errors)} err`, descId)
+        : "";
 
-    return `<td class="num pages-cell" data-pages-tooltip="${escapeHtml(breakdown)}"><span id="${descId}" class="sr-only">${escapeHtml(breakdown)}</span>${activeHtml}${staleOrErrHtml}</td>`;
+    return `<td class="num pages-cell" data-label="Pages" data-pages-tooltip="${escapeHtml(breakdown)}"><span id="${descId}" class="sr-only">${escapeHtml(breakdown)}</span><span class="pages-inline-wrap">${activeHtml}${staleHtml}${errorHtml}</span></td>`;
   }
 
   let hidePagesTooltip = () => {};
@@ -432,7 +631,6 @@
     const tbody = el("sources-tbody");
     if (!tooltip || !tbody) return;
 
-    // Feature-detect popover="hint"; fall back to "manual" where unsupported (e.g. Safari)
     if ("popover" in HTMLElement.prototype) {
       const probe = document.createElement("div");
       probe.popover = "hint";
@@ -549,33 +747,62 @@
             ? `<div class="tag-list">${s.tags.map((t) => `<span class="tag">${escapeHtml(t)}</span>`).join("")}</div>`
             : "";
 
-        const isConfirming = state.confirmDeleteId === s.id;
-        const removeControls = isConfirming
-          ? `<button type="button" class="btn btn-danger btn-sm" data-action="confirm-delete" data-id="${s.id}">Confirm</button>
-             <button type="button" class="btn btn-ghost btn-sm" data-action="cancel-delete">Cancel</button>`
-          : `<button type="button" class="btn btn-ghost btn-sm" data-action="ask-delete" data-id="${s.id}">Remove</button>`;
-
         return `<tr>
-          <td>
+          <td class="cell-primary">
             <div class="source-name">${escapeHtml(s.name)}</div>
             <div class="source-origin">${escapeHtml(s.origin)}</div>
             ${tagsHtml}
           </td>
-          <td><span class="badge badge-kind">${escapeHtml(s.kind)}</span></td>
-          <td>${renderStatusBadge(s.status)}</td>
+          <td data-label="Kind"><span class="badge badge-kind">${escapeHtml(s.kind)}</span></td>
+          <td data-label="Status">${renderStatusBadge(s.status)}</td>
           ${renderPagesCell(s)}
-          <td class="num">${formatNumber(s.total_words)}</td>
-          <td class="mono">${escapeHtml(formatTimestamp(s.last_synced_at))}</td>
-          <td class="actions-col">
+          <td class="num" data-label="Words">${formatNumber(s.total_words)}</td>
+          <td data-label="Last Synced">${renderTimeCellContent(s.last_synced_at)}</td>
+          <td class="actions-col" data-label="Actions">
             <div class="action-group">
               <button type="button" class="btn btn-secondary btn-sm" data-action="sync" data-id="${s.id}" data-name="${escapeHtml(s.name)}">Sync</button>
               <button type="button" class="btn btn-secondary btn-sm" data-action="browse" data-id="${s.id}">Browse</button>
-              ${removeControls}
+              <button type="button" class="btn btn-danger-ghost btn-sm" data-action="ask-delete" data-id="${s.id}" data-name="${escapeHtml(s.name)}">Remove</button>
             </div>
           </td>
         </tr>`;
       })
       .join("");
+  }
+
+  function openConfirmDeleteModal(id, name) {
+    state.pendingDeleteSource = { id, name };
+    const nameEl = el("confirm-delete-name");
+    if (nameEl) nameEl.textContent = name;
+    const dialog = el("confirm-delete-dialog");
+    if (dialog && typeof dialog.showModal === "function") {
+      dialog.showModal();
+    }
+  }
+
+  function closeConfirmDeleteModal() {
+    state.pendingDeleteSource = null;
+    const dialog = el("confirm-delete-dialog");
+    if (dialog && dialog.open) {
+      dialog.close();
+    }
+  }
+
+  async function executePendingDelete() {
+    const target = state.pendingDeleteSource;
+    if (!target) return;
+    const confirmBtn = el("btn-confirm-delete-source");
+    if (confirmBtn) confirmBtn.disabled = true;
+    try {
+      const removed = await apiRequest(`/api/sources/${target.id}`, { method: "DELETE" });
+      closeConfirmDeleteModal();
+      showToast(`Removed ${removed.name} (${removed.pages_deleted} pages)`);
+      await loadSourcesView();
+    } catch (err) {
+      showToast(err.message, true);
+    } finally {
+      if (confirmBtn) confirmBtn.disabled = false;
+    }
   }
 
   async function handleSourcesTableClick(event) {
@@ -612,27 +839,8 @@
     }
 
     if (action === "ask-delete") {
-      state.confirmDeleteId = id;
-      renderSourcesTable(state.sources);
-      return;
-    }
-
-    if (action === "cancel-delete") {
-      state.confirmDeleteId = null;
-      renderSourcesTable(state.sources);
-      return;
-    }
-
-    if (action === "confirm-delete") {
-      btn.disabled = true;
-      try {
-        const removed = await apiRequest(`/api/sources/${id}`, { method: "DELETE" });
-        state.confirmDeleteId = null;
-        showToast(`Removed ${removed.name} (${removed.pages_deleted} pages)`);
-        await loadSourcesView();
-      } catch (err) {
-        showToast(err.message, true);
-      }
+      const name = btn.getAttribute("data-name") || String(id);
+      openConfirmDeleteModal(id, name);
     }
   }
 
@@ -656,10 +864,8 @@
     document.querySelectorAll("#add-source-dialog .web-only-field").forEach((node) => {
       const hide = state.addSourceKind === "local";
       node.hidden = hide;
-      // A hidden control must not take part in form validation: the browser cannot show
-      // an error on a field it does not render, so the submit would silently do nothing.
-      node.querySelectorAll("input, select, textarea").forEach((input) => {
-        input.disabled = hide;
+      node.querySelectorAll("input, select, textarea").forEach((ctrl) => {
+        ctrl.disabled = hide;
       });
     });
   }
@@ -812,6 +1018,7 @@
         await loadPageDetail(nextId);
       } else {
         state.selectedPageId = null;
+        state.currentPageDetail = null;
         el("browser-detail").innerHTML =
           '<div class="empty-state">No pages matched the current filter.</div>';
       }
@@ -835,9 +1042,10 @@
           p.status === "error" && p.http_status !== null && p.http_status !== undefined
             ? `<span class="mono">HTTP ${escapeHtml(p.http_status)}</span>`
             : "";
+        const titleText = p.title || p.uri;
         return `<button type="button" class="page-item${selectedClass}" data-page-id="${p.id}" role="option" aria-selected="${p.id === state.selectedPageId}">
-          <span class="page-item-title">${escapeHtml(p.title || p.uri)}</span>
-          <span class="page-item-uri">${escapeHtml(p.uri)}</span>
+          <span class="page-item-title" title="${escapeHtml(titleText)}">${escapeHtml(titleText)}</span>
+          <span class="page-item-uri" title="${escapeHtml(p.uri)}">${escapeHtml(p.uri)}</span>
           <span class="page-item-meta">
             ${renderStatusBadge(p.status)}
             ${httpMeta}
@@ -855,6 +1063,7 @@
 
     try {
       const page = await apiRequest(`/api/pages/${pageId}`);
+      state.currentPageDetail = page;
       renderPageDetail(page);
     } catch (err) {
       detailEl.innerHTML = `<div class="empty-state">Failed to load page: ${escapeHtml(err.message)}</div>`;
@@ -884,37 +1093,55 @@
     return "";
   }
 
+  function renderSectionBody(mdText) {
+    if (state.renderFormat === "raw") {
+      return `<pre class="md-block">${escapeHtml(mdText)}</pre>`;
+    }
+    return renderMarkdown(mdText);
+  }
+
   function renderPageDetail(page) {
     const detailEl = el("browser-detail");
     const sections = Array.isArray(page.sections) ? page.sections : [];
     const mode = state.detailMode;
+    const isRendered = state.renderFormat === "rendered";
 
     const sectionsHtml = sections.length
       ? sections
-          .map(
-            (sec) => `<div class="section-card">
+          .map((sec) => {
+            const label = sec.heading_path || sec.heading || "Intro";
+            const words = Number(sec.word_count || 0);
+            const rawBody = String(sec.content_md || "");
+            if (words === 0 && !rawBody.trim()) {
+              return `<div class="section-divider">
+                <span class="section-breadcrumb">${escapeHtml(label)}</span>
+                <span class="muted-meta">Section group</span>
+              </div>`;
+            }
+            return `<div class="section-card">
               <div class="section-card-header">
-                <span class="section-breadcrumb">${escapeHtml(sec.heading_path || sec.heading || "Intro")}</span>
-                <span class="muted-meta">${formatNumber(sec.word_count)} words</span>
+                <span class="section-breadcrumb">${escapeHtml(label)}</span>
+                <span class="muted-meta">${formatNumber(words)} words</span>
               </div>
-              <pre class="md-block">${escapeHtml(sec.content_md)}</pre>
-            </div>`
-          )
+              ${renderSectionBody(rawBody)}
+            </div>`;
+          })
           .join("")
       : '<div class="empty-state">No heading sections extracted for this page.</div>';
 
     const contentHtml =
-      mode === "full"
-        ? `<pre class="md-block">${escapeHtml(page.content_md)}</pre>`
-        : sectionsHtml;
+      mode === "full" ? renderSectionBody(page.content_md) : sectionsHtml;
 
     detailEl.innerHTML = `
       <div class="detail-header">
         <div class="detail-title-row">
           <h2 class="detail-title">${escapeHtml(page.title || page.uri)}</h2>
-          <div class="action-group">
-            <button type="button" class="btn btn-sm ${mode === "sections" ? "btn-primary" : "btn-secondary"}" data-detail-mode="sections" aria-pressed="${mode === "sections"}">Sections (${sections.length})</button>
-            <button type="button" class="btn btn-sm ${mode === "full" ? "btn-primary" : "btn-secondary"}" data-detail-mode="full" aria-pressed="${mode === "full"}">Full Markdown</button>
+          <div class="detail-controls">
+            <button type="button" class="btn btn-xs ${isRendered ? "btn-primary" : "btn-secondary"}" data-render-format="rendered" aria-pressed="${isRendered}">Rendered</button>
+            <button type="button" class="btn btn-xs ${!isRendered ? "btn-primary" : "btn-secondary"}" data-render-format="raw" aria-pressed="${!isRendered}">Raw</button>
+            <button type="button" class="btn btn-xs ${mode === "sections" ? "btn-primary" : "btn-secondary"}" data-detail-mode="sections" aria-pressed="${mode === "sections"}">Sections (${sections.length})</button>
+            <button type="button" class="btn btn-xs ${mode === "full" ? "btn-primary" : "btn-secondary"}" data-detail-mode="full" aria-pressed="${mode === "full"}">Full Doc</button>
+            <button type="button" class="btn btn-secondary btn-xs" data-action="copy-page-md">Copy MD</button>
           </div>
         </div>
         <div class="source-origin">${escapeHtml(page.uri)}</div>
@@ -922,23 +1149,23 @@
           <span class="badge badge-kind">${escapeHtml(page.source_name)}</span>
           ${renderStatusBadge(page.status)}
           <span>${formatNumber(page.word_count)} words</span>
-          <span class="mono">Changed: ${escapeHtml(formatTimestamp(page.last_changed_at))}</span>
+          <span class="mono" title="${escapeHtml(formatTimestamp(page.last_changed_at))}">Changed ${escapeHtml(formatRelativeTime(page.last_changed_at))}</span>
         </div>
         ${renderPageStatusBanner(page)}
       </div>
       <div class="detail-body">${contentHtml}</div>
     `;
-
-    detailEl.querySelectorAll("button[data-detail-mode]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        state.detailMode = btn.getAttribute("data-detail-mode") || "sections";
-        renderPageDetail(page);
-      });
-    });
   }
 
   // View 3: Changes & Health
   async function loadChangesView() {
+    if (!state.sources.length) {
+      try {
+        await fetchSources();
+      } catch {
+        // Ignore if unavailable
+      }
+    }
     await Promise.all([loadRecentChanges(), loadHealthPages()]);
   }
 
@@ -947,6 +1174,7 @@
     const countEl = el("changes-count");
     const diffViewer = el("diff-viewer");
     const diffMeta = el("diff-meta");
+    const copyBtn = el("btn-copy-diff");
 
     try {
       const res = await apiRequest("/api/query", {
@@ -969,9 +1197,12 @@
       countEl.textContent = String(rows.length);
 
       if (!rows.length) {
+        state.currentDiffText = "";
+        if (copyBtn) copyBtn.disabled = true;
         tbody.innerHTML =
           '<tr><td colspan="3" class="empty-cell">No page revisions recorded yet. Content diffs appear here after a page changes on sync.</td></tr>';
         diffMeta.textContent = "No revisions";
+        diffMeta.title = "No revisions";
         diffViewer.innerHTML =
           '<div class="empty-state">No diffs available yet.</div>';
         return;
@@ -1004,7 +1235,7 @@
             <div class="source-origin">${escapeHtml(row.uri)}</div>
           </td>
           <td><span class="badge badge-kind">${escapeHtml(row.source_name)}</span></td>
-          <td class="mono">${escapeHtml(formatTimestamp(row.changed_at))}</td>
+          <td class="nowrap">${renderTimeCellContent(row.changed_at)}</td>
         </tr>`;
       })
       .join("");
@@ -1013,9 +1244,15 @@
   function renderUnifiedDiff(change) {
     const diffViewer = el("diff-viewer");
     const diffMeta = el("diff-meta");
-    diffMeta.textContent = `${change.source_name} · ${change.uri}`;
+    const copyBtn = el("btn-copy-diff");
+    const metaLabel = `${change.source_name} · ${change.uri}`;
+    diffMeta.textContent = metaLabel;
+    diffMeta.title = metaLabel;
 
     const raw = String(change.unified_diff || "");
+    state.currentDiffText = raw;
+    if (copyBtn) copyBtn.disabled = !raw.trim();
+
     if (!raw.trim()) {
       diffViewer.innerHTML = '<div class="empty-state">Empty diff payload.</div>';
       return;
@@ -1023,7 +1260,7 @@
 
     const lines = raw.split("\n");
     diffViewer.innerHTML = lines
-      .map((line) => {
+      .map((line, idx) => {
         let cls = "diff-line";
         if (line.startsWith("+++") || line.startsWith("---")) {
           cls += " diff-meta-line";
@@ -1034,9 +1271,108 @@
         } else if (line.startsWith("-")) {
           cls += " diff-del";
         }
-        return `<div class="${cls}">${escapeHtml(line || " ")}</div>`;
+        return `<div class="${cls}"><span class="diff-ln">${idx + 1}</span><span class="diff-code">${escapeHtml(line || " ")}</span></div>`;
       })
       .join("");
+  }
+
+  function populateHealthSourceSelect(rows) {
+    const select = el("health-source-select");
+    if (!select) return;
+    const prev = select.value;
+    const uniqueSources = Array.from(
+      new Set(rows.map((r) => r.source_name).filter(Boolean))
+    ).sort();
+    select.innerHTML = ['<option value="">All sources</option>']
+      .concat(
+        uniqueSources.map(
+          (name) => `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`
+        )
+      )
+      .join("");
+    if (prev && uniqueSources.includes(prev)) {
+      select.value = prev;
+    }
+  }
+
+  function filterHealthPages(resetPage = true) {
+    const sourceFilter = el("health-source-select")?.value || "";
+    const statusFilter = el("health-status-select")?.value || "";
+    const queryFilter = (el("health-search-input")?.value || "").trim().toLowerCase();
+
+    state.filteredHealthPages = state.healthPages.filter((p) => {
+      if (sourceFilter && p.source_name !== sourceFilter) return false;
+      if (statusFilter && String(p.status || "").toLowerCase() !== statusFilter) return false;
+      if (queryFilter) {
+        const hay = `${p.uri || ""} ${p.error_message || ""} ${p.http_status || ""}`.toLowerCase();
+        if (!hay.includes(queryFilter)) return false;
+      }
+      return true;
+    });
+
+    if (resetPage) {
+      state.healthPageIdx = 0;
+    }
+    renderHealthTablePage();
+  }
+
+  function renderHealthTablePage() {
+    const tbody = el("health-tbody");
+    const pagination = el("health-pagination");
+    const showingMeta = el("health-showing-meta");
+    const prevBtn = el("btn-health-prev");
+    const nextBtn = el("btn-health-next");
+    if (!tbody) return;
+
+    if (!state.healthPages.length) {
+      if (pagination) pagination.hidden = true;
+      tbody.innerHTML =
+        '<tr><td colspan="7" class="empty-cell">All indexed pages are healthy and active.</td></tr>';
+      return;
+    }
+
+    const total = state.filteredHealthPages.length;
+    if (!total) {
+      if (pagination) pagination.hidden = true;
+      tbody.innerHTML =
+        '<tr><td colspan="7" class="empty-cell">No stale or error pages match the active filter.</td></tr>';
+      return;
+    }
+
+    const totalPages = Math.max(1, Math.ceil(total / HEALTH_PAGE_SIZE));
+    state.healthPageIdx = Math.min(Math.max(0, state.healthPageIdx), totalPages - 1);
+    const start = state.healthPageIdx * HEALTH_PAGE_SIZE;
+    const slice = state.filteredHealthPages.slice(start, start + HEALTH_PAGE_SIZE);
+
+    tbody.innerHTML = slice
+      .map((p) => {
+        const status = p.status || "stale";
+        const httpStatus =
+          p.http_status === null || p.http_status === undefined ? "—" : String(p.http_status);
+        const errMsg = p.error_message
+          ? escapeHtml(p.error_message)
+          : '<span class="null-val">none</span>';
+        return `<tr>
+          <td data-label="Status">${renderStatusBadge(status)}</td>
+          <td data-label="Source"><span class="badge badge-kind">${escapeHtml(p.source_name)}</span></td>
+          <td class="cell-primary mono uri-cell">${escapeHtml(p.uri)}</td>
+          <td class="mono" data-label="HTTP">${escapeHtml(httpStatus)}</td>
+          <td data-label="Error">${errMsg}</td>
+          <td data-label="Last Checked">${renderTimeCellContent(p.last_checked_at)}</td>
+          <td class="actions-col" data-label="Inspect">
+            <button type="button" class="btn btn-secondary btn-xs" data-action="inspect-health-page" data-source-id="${p.source_id}" data-source-name="${escapeHtml(p.source_name)}" data-status="${escapeHtml(status)}" data-page-id="${p.id}">Inspect</button>
+          </td>
+        </tr>`;
+      })
+      .join("");
+
+    if (pagination && showingMeta && prevBtn && nextBtn) {
+      pagination.hidden = total <= HEALTH_PAGE_SIZE;
+      const suffix = state.healthTruncated && total === state.healthPages.length ? "+" : "";
+      showingMeta.textContent = `Showing ${formatNumber(start + 1)}–${formatNumber(start + slice.length)} of ${formatNumber(total)}${suffix}`;
+      prevBtn.disabled = state.healthPageIdx <= 0;
+      nextBtn.disabled = state.healthPageIdx >= totalPages - 1;
+    }
   }
 
   async function loadHealthPages() {
@@ -1045,35 +1381,13 @@
     try {
       // The server orders before it cuts, so a cut list keeps the newest checks.
       const list = await fetchPageList("/api/pages?status=stale,error&order=checked");
-      const rows = list.pages;
+      state.healthPages = list.pages;
+      state.healthTruncated = list.truncated;
       countEl.textContent = formatPageCount(list);
-
-      if (!rows.length) {
-        tbody.innerHTML =
-          '<tr><td colspan="6" class="empty-cell">All indexed pages are healthy and active.</td></tr>';
-        return;
-      }
-
-      tbody.innerHTML = rows
-        .map((p) => {
-          const status = p.status || "stale";
-          const httpStatus =
-            p.http_status === null || p.http_status === undefined ? "—" : String(p.http_status);
-          const errMsg = p.error_message
-            ? escapeHtml(p.error_message)
-            : '<span class="null-val">none</span>';
-          return `<tr>
-            <td>${renderStatusBadge(status)}</td>
-            <td><span class="badge badge-kind">${escapeHtml(p.source_name)}</span></td>
-            <td class="mono">${escapeHtml(p.uri)}</td>
-            <td class="mono">${escapeHtml(httpStatus)}</td>
-            <td>${errMsg}</td>
-            <td class="mono">${escapeHtml(formatTimestamp(p.last_checked_at))}</td>
-          </tr>`;
-        })
-        .join("");
+      populateHealthSourceSelect(list.pages);
+      filterHealthPages(true);
     } catch (err) {
-      tbody.innerHTML = `<tr><td colspan="6" class="empty-cell">Failed to query health: ${escapeHtml(err.message)}</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="7" class="empty-cell">Failed to query health: ${escapeHtml(err.message)}</td></tr>`;
     }
   }
 
@@ -1110,6 +1424,13 @@
     }
   }
 
+  function setSqlExportButtonsEnabled(enabled) {
+    const csvBtn = el("btn-copy-sql-csv");
+    const jsonBtn = el("btn-download-sql-json");
+    if (csvBtn) csvBtn.disabled = !enabled;
+    if (jsonBtn) jsonBtn.disabled = !enabled;
+  }
+
   async function runSqlQuery() {
     const sql = el("sql-input").value.trim();
     const limit = Number(el("sql-limit").value) || 50;
@@ -1134,6 +1455,11 @@
         body: { sql, limit },
       });
 
+      const columns = Array.isArray(res.columns) ? res.columns : [];
+      const rows = Array.isArray(res.rows) ? res.rows : [];
+      state.lastSqlResult = { columns, rows };
+      setSqlExportButtonsEnabled(columns.length > 0 && rows.length > 0);
+
       metaEl.textContent = `${formatNumber(res.row_count)} rows · ${res.elapsed_ms} ms`;
 
       if (res.truncated && res.truncation_hint) {
@@ -1141,13 +1467,20 @@
         truncEl.hidden = false;
       }
 
-      renderSqlResultsTable(res.columns || [], res.rows || [], wrapEl);
+      renderSqlResultsTable(columns, rows, wrapEl);
     } catch (err) {
+      state.lastSqlResult = null;
+      setSqlExportButtonsEnabled(false);
       metaEl.textContent = "Error";
       errorEl.textContent = err.message;
       errorEl.hidden = false;
       wrapEl.innerHTML = '<div class="empty-state">Query returned an error.</div>';
     }
+  }
+
+  function isUnformattedNumericColumn(colName) {
+    const lower = String(colName || "").toLowerCase();
+    return lower === "id" || lower.endsWith("_id") || lower.endsWith("status");
   }
 
   function renderSqlResultsTable(columns, rows, container) {
@@ -1160,13 +1493,26 @@
       return;
     }
 
-    const headHtml = columns.map((c) => `<th>${escapeHtml(c)}</th>`).join("");
+    const numericCols = columns.map((_, colIdx) =>
+      rows.every((r) => r[colIdx] === null || r[colIdx] === undefined || typeof r[colIdx] === "number")
+    );
+
+    const headHtml = columns
+      .map((c, idx) => `<th class="${numericCols[idx] ? "num" : ""}">${escapeHtml(c)}</th>`)
+      .join("");
+
     const bodyHtml = rows
       .map((row) => {
         const cells = row
-          .map((cell) => {
+          .map((cell, idx) => {
             if (cell === null || cell === undefined) {
-              return '<td><span class="null-val">NULL</span></td>';
+              return `<td class="${numericCols[idx] ? "num" : ""}"><span class="null-val">NULL</span></td>`;
+            }
+            if (typeof cell === "number") {
+              const display = isUnformattedNumericColumn(columns[idx])
+                ? String(cell)
+                : formatNumber(cell);
+              return `<td class="num">${escapeHtml(display)}</td>`;
             }
             const text =
               typeof cell === "object" ? JSON.stringify(cell) : String(cell);
@@ -1180,6 +1526,50 @@
     container.innerHTML = `<table class="data-table"><thead><tr>${headHtml}</tr></thead><tbody>${bodyHtml}</tbody></table>`;
   }
 
+  function exportSqlCsv() {
+    if (!state.lastSqlResult || !state.lastSqlResult.rows.length) return;
+    const { columns, rows } = state.lastSqlResult;
+    const csvCell = (val) => {
+      if (val === null || val === undefined) return "";
+      const str = typeof val === "object" ? JSON.stringify(val) : String(val);
+      if (/[",\n\r]/.test(str)) {
+        return `"${str.replace(/"/g, '""')}"`;
+      }
+      return str;
+    };
+    const lines = [columns.map(csvCell).join(",")].concat(
+      rows.map((r) => r.map(csvCell).join(","))
+    );
+    void copyTextToClipboard(
+      lines.join("\n"),
+      `Copied ${formatNumber(rows.length)} rows as CSV`
+    );
+  }
+
+  function exportSqlJson() {
+    if (!state.lastSqlResult || !state.lastSqlResult.rows.length) return;
+    const { columns, rows } = state.lastSqlResult;
+    const objects = rows.map((r) => {
+      const obj = {};
+      columns.forEach((col, i) => {
+        obj[col] = r[i];
+      });
+      return obj;
+    });
+    const blob = new Blob([JSON.stringify(objects, null, 2)], {
+      type: "application/json",
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "citadel-query.json";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    showToast(`Exported ${formatNumber(rows.length)} rows as JSON`);
+  }
+
   // Event Wiring
   function initEvents() {
     el("btn-refresh-sources").addEventListener("click", () => void loadSourcesView());
@@ -1187,6 +1577,20 @@
     el("btn-close-add-source").addEventListener("click", closeAddSourceModal);
     el("btn-cancel-add-source").addEventListener("click", closeAddSourceModal);
     el("add-source-form").addEventListener("submit", (e) => void handleAddSourceSubmit(e));
+
+    el("btn-close-confirm-delete").addEventListener("click", closeConfirmDeleteModal);
+    el("btn-cancel-confirm-delete").addEventListener("click", closeConfirmDeleteModal);
+    el("btn-confirm-delete-source").addEventListener("click", () => void executePendingDelete());
+
+    // Backdrop light-dismiss fallback for browsers without native `closedby="any"`
+    [el("add-source-dialog"), el("confirm-delete-dialog")].forEach((dlg) => {
+      if (!dlg) return;
+      dlg.addEventListener("click", (event) => {
+        if (event.target === dlg) {
+          dlg.close();
+        }
+      });
+    });
 
     document.querySelectorAll("#add-source-dialog .segmented-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -1196,12 +1600,35 @@
 
     el("sources-tbody").addEventListener("click", (e) => void handleSourcesTableClick(e));
 
+    // Knowledge Browser events & debounced live search
+    let searchTimer = null;
+    const searchInput = el("browser-search-input");
+    const clearSearchBtn = el("btn-clear-browser-search");
+
     el("browser-filter-form").addEventListener("submit", (e) => {
       e.preventDefault();
+      if (searchTimer !== null) window.clearTimeout(searchTimer);
       void searchBrowserPages();
     });
     el("browser-source-select").addEventListener("change", () => void searchBrowserPages());
     el("browser-status-select").addEventListener("change", () => void searchBrowserPages());
+
+    if (searchInput && clearSearchBtn) {
+      searchInput.addEventListener("input", () => {
+        clearSearchBtn.hidden = !searchInput.value;
+        if (searchTimer !== null) window.clearTimeout(searchTimer);
+        searchTimer = window.setTimeout(() => {
+          void searchBrowserPages();
+        }, 220);
+      });
+
+      clearSearchBtn.addEventListener("click", () => {
+        searchInput.value = "";
+        clearSearchBtn.hidden = true;
+        searchInput.focus();
+        void searchBrowserPages();
+      });
+    }
 
     el("browser-page-list").addEventListener("click", (event) => {
       const item = event.target.closest("button[data-page-id]");
@@ -1212,6 +1639,41 @@
       }
     });
 
+    el("browser-detail").addEventListener("click", (event) => {
+      const modeBtn = event.target.closest("button[data-detail-mode]");
+      if (modeBtn && state.currentPageDetail) {
+        state.detailMode = modeBtn.getAttribute("data-detail-mode") || "sections";
+        renderPageDetail(state.currentPageDetail);
+        return;
+      }
+
+      const fmtBtn = event.target.closest("button[data-render-format]");
+      if (fmtBtn && state.currentPageDetail) {
+        state.renderFormat = fmtBtn.getAttribute("data-render-format") || "rendered";
+        renderPageDetail(state.currentPageDetail);
+        return;
+      }
+
+      const copyPageBtn = event.target.closest("button[data-action='copy-page-md']");
+      if (copyPageBtn && state.currentPageDetail) {
+        void copyTextToClipboard(
+          state.currentPageDetail.content_md || "",
+          "Copied page Markdown"
+        );
+        return;
+      }
+
+      const copyCodeBtn = event.target.closest("button[data-copy-code]");
+      if (copyCodeBtn) {
+        const wrap = copyCodeBtn.closest(".md-code-wrap");
+        const codeEl = wrap ? wrap.querySelector("code") : null;
+        if (codeEl) {
+          void copyTextToClipboard(codeEl.textContent || "", "Copied code snippet");
+        }
+      }
+    });
+
+    // Changes & Health events
     function selectChangeRow(row) {
       if (!row) return;
       const pageId = Number(row.getAttribute("data-change-page-id"));
@@ -1237,6 +1699,53 @@
       }
     });
 
+    const diffWrapBtn = el("btn-toggle-diff-wrap");
+    if (diffWrapBtn) {
+      diffWrapBtn.addEventListener("click", () => {
+        state.diffWrap = !state.diffWrap;
+        diffWrapBtn.setAttribute("aria-pressed", String(state.diffWrap));
+        const viewer = el("diff-viewer");
+        if (viewer) viewer.classList.toggle("wrap-lines", state.diffWrap);
+      });
+    }
+
+    const copyDiffBtn = el("btn-copy-diff");
+    if (copyDiffBtn) {
+      copyDiffBtn.addEventListener("click", () => {
+        if (state.currentDiffText) {
+          void copyTextToClipboard(state.currentDiffText, "Copied unified diff");
+        }
+      });
+    }
+
+    el("health-source-select").addEventListener("change", () => filterHealthPages(true));
+    el("health-status-select").addEventListener("change", () => filterHealthPages(true));
+    el("health-search-input").addEventListener("input", () => filterHealthPages(true));
+
+    el("btn-health-prev").addEventListener("click", () => {
+      if (state.healthPageIdx > 0) {
+        state.healthPageIdx -= 1;
+        renderHealthTablePage();
+      }
+    });
+    el("btn-health-next").addEventListener("click", () => {
+      state.healthPageIdx += 1;
+      renderHealthTablePage();
+    });
+
+    el("health-tbody").addEventListener("click", (event) => {
+      const btn = event.target.closest("button[data-action='inspect-health-page']");
+      if (!btn) return;
+      const rawSourceId = Number(btn.getAttribute("data-source-id"));
+      const sourceName = btn.getAttribute("data-source-name") || "";
+      const matched = state.sources.find((s) => s.id === rawSourceId || s.name === sourceName);
+      const sourceId = matched ? matched.id : rawSourceId || "";
+      const status = btn.getAttribute("data-status") || "";
+      const pageId = Number(btn.getAttribute("data-page-id"));
+      navigateToBrowser(sourceId, status, pageId);
+    });
+
+    // SQL Explorer events
     el("sql-form").addEventListener("submit", (e) => {
       e.preventDefault();
       void runSqlQuery();
@@ -1247,6 +1756,8 @@
         void runSqlQuery();
       }
     });
+    el("btn-copy-sql-csv").addEventListener("click", exportSqlCsv);
+    el("btn-download-sql-json").addEventListener("click", exportSqlJson);
 
     window.addEventListener("hashchange", () => {
       setActiveView(parseHashView(), true);
@@ -1255,7 +1766,6 @@
 
   function boot() {
     initTheme();
-    initUpdatePopover();
     initPagesTooltip();
     initSqlPresets();
     initEvents();

@@ -22,7 +22,7 @@
             <path fill="var(--accent)" d="M128,71 A17,17 0 1 0 128,105 A17,17 0 1 0 128,71 Z"/>
           </svg>
           <span class="brand-name">Citadel</span>
-          <span id="app-version" class="version-pill">v0.2.0</span>
+          <span id="app-version" class="version-pill">v0.6.0</span>
         </a>
 
         <nav class="nav-tabs" aria-label="Primary views">
@@ -58,19 +58,19 @@
 
         <div class="topbar-actions">
           <div id="update-badge-wrap" class="update-badge-wrap" hidden>
-            <button type="button" id="update-badge-btn" class="update-badge" aria-expanded="false" aria-controls="update-popover">
+            <button type="button" id="update-badge-btn" class="update-badge" popovertarget="update-popover" popovertargetaction="toggle" aria-controls="update-popover">
               <span class="update-dot" aria-hidden="true"></span>
-              <span id="update-badge-label">Update available</span>
+              <span id="update-badge-label" class="update-badge-text">Update available</span>
             </button>
-            <div id="update-popover" class="update-popover" role="dialog" aria-label="Citadel update instructions" hidden>
+            <div id="update-popover" class="update-popover" popover="auto" role="dialog" aria-label="Citadel update instructions">
               <p class="update-popover-title">New Citadel release available</p>
               <p class="update-popover-body">Run <code>citadel update</code> in your terminal to upgrade.</p>
               <a id="update-release-link" class="update-release-link" target="_blank" rel="noopener noreferrer" hidden>View release notes &rarr;</a>
             </div>
           </div>
 
-          <button type="button" id="theme-toggle" class="btn btn-ghost btn-sm" aria-label="Toggle color theme">
-            <svg class="nav-icon" viewBox="0 0 24 24" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <button type="button" id="theme-toggle" class="btn btn-ghost btn-sm theme-toggle-btn" aria-label="Toggle color theme" title="Toggle color theme">
+            <svg id="theme-icon-sun" class="nav-icon" viewBox="0 0 24 24" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <circle cx="12" cy="12" r="4"></circle>
               <path d="M12 2v2"></path>
               <path d="M12 20v2"></path>
@@ -81,7 +81,10 @@
               <path d="m6.34 17.66-1.41 1.41"></path>
               <path d="m19.07 4.93-1.41 1.41"></path>
             </svg>
-            <span id="theme-label">Theme</span>
+            <svg id="theme-icon-moon" class="nav-icon" viewBox="0 0 24 24" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" hidden>
+              <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"></path>
+            </svg>
+            <span id="theme-label" class="theme-label-text">Theme</span>
           </button>
         </div>
       </div>
@@ -98,7 +101,13 @@
             <p class="view-subtitle">Indexed web documentation and local Markdown folders.</p>
           </div>
           <div class="view-actions">
-            <button type="button" id="btn-refresh-sources" class="btn btn-secondary">Refresh</button>
+            <button type="button" id="btn-refresh-sources" class="btn btn-secondary">
+              <svg class="btn-svg" viewBox="0 0 24 24" width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"></path>
+                <path d="M21 3v5h-5"></path>
+              </svg>
+              <span>Refresh</span>
+            </button>
             <button type="button" id="btn-open-add-source" class="btn btn-primary">+ Add Source</button>
           </div>
         </div>
@@ -106,25 +115,25 @@
         <div class="kpi-grid" id="sources-kpis">
           <div class="kpi-card">
             <span class="kpi-label">Sources</span>
-            <strong class="kpi-value" id="kpi-sources">—</strong>
+            <strong class="kpi-value" id="kpi-sources">&mdash;</strong>
           </div>
           <div class="kpi-card">
             <span class="kpi-label">Active Pages</span>
-            <strong class="kpi-value" id="kpi-active-pages">—</strong>
+            <strong class="kpi-value kpi-value-ok" id="kpi-active-pages">&mdash;</strong>
           </div>
-          <div class="kpi-card">
+          <div class="kpi-card" id="kpi-problem-card">
             <span class="kpi-label">Stale / Error</span>
-            <strong class="kpi-value" id="kpi-problem-pages">—</strong>
+            <strong class="kpi-value" id="kpi-problem-pages">&mdash;</strong>
           </div>
           <div class="kpi-card">
             <span class="kpi-label">Total Words</span>
-            <strong class="kpi-value" id="kpi-total-words">—</strong>
+            <strong class="kpi-value" id="kpi-total-words">&mdash;</strong>
           </div>
         </div>
 
         <div class="panel">
-          <div class="table-wrap">
-            <table class="data-table" id="sources-table">
+          <div class="table-wrap" tabindex="0" role="region" aria-label="Indexed sources">
+            <table class="data-table data-table-responsive" id="sources-table">
               <thead>
                 <tr>
                   <th>Source</th>
@@ -138,7 +147,7 @@
               </thead>
               <tbody id="sources-tbody">
                 <tr>
-                  <td colspan="7" class="empty-cell">Loading sources…</td>
+                  <td colspan="7" class="empty-cell">Loading sources&hellip;</td>
                 </tr>
               </tbody>
             </table>
@@ -158,22 +167,29 @@
         <form id="browser-filter-form" class="filter-bar">
           <label class="field-inline" for="browser-source-select">
             <span class="field-label">Source</span>
-            <select id="browser-source-select" class="input">
+            <select id="browser-source-select" class="input select-input">
               <option value="">All sources</option>
             </select>
           </label>
           <label class="field-inline" for="browser-status-select">
             <span class="field-label">Status</span>
-            <select id="browser-status-select" class="input">
+            <select id="browser-status-select" class="input select-input">
               <option value="">All statuses</option>
-              <option value="active">active</option>
-              <option value="stale">stale</option>
-              <option value="error">error</option>
+              <option value="active">Active</option>
+              <option value="stale">Stale</option>
+              <option value="error">Error</option>
             </select>
           </label>
           <label class="field-inline field-grow" for="browser-search-input">
             <span class="field-label">Search (FTS5)</span>
-            <input type="search" id="browser-search-input" class="input" placeholder="Search title, URI, or Markdown content…">
+            <span class="search-input-wrap">
+              <svg class="search-input-icon" viewBox="0 0 24 24" width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="11" cy="11" r="8"></circle>
+                <path d="m21 21-4.3-4.3"></path>
+              </svg>
+              <input type="search" id="browser-search-input" class="input input-with-icon" placeholder="Search title, URI, or Markdown content&hellip;">
+              <button type="button" id="btn-clear-browser-search" class="search-clear-btn" aria-label="Clear search" hidden>&times;</button>
+            </span>
           </label>
           <button type="submit" class="btn btn-primary">Search</button>
         </form>
@@ -182,7 +198,7 @@
           <aside class="panel browser-list-panel">
             <div class="panel-header">
               <span class="panel-title">Pages</span>
-              <span id="browser-page-count" class="muted-meta">0</span>
+              <span id="browser-page-count" class="count-pill">0</span>
             </div>
             <div id="browser-page-list" class="page-list" role="listbox" aria-label="Indexed pages">
               <div class="empty-state">Select a source or search to browse pages.</div>
@@ -203,7 +219,13 @@
             <p class="view-subtitle">Recent content revisions and pages marked stale or failing.</p>
           </div>
           <div class="view-actions">
-            <button type="button" id="btn-refresh-changes" class="btn btn-secondary">Refresh</button>
+            <button type="button" id="btn-refresh-changes" class="btn btn-secondary">
+              <svg class="btn-svg" viewBox="0 0 24 24" width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"></path>
+                <path d="M21 3v5h-5"></path>
+              </svg>
+              <span>Refresh</span>
+            </button>
           </div>
         </div>
 
@@ -211,9 +233,9 @@
           <div class="panel">
             <div class="panel-header">
               <span class="panel-title">Recent Changes</span>
-              <span id="changes-count" class="muted-meta">0</span>
+              <span id="changes-count" class="count-pill">0</span>
             </div>
-            <div class="table-wrap">
+            <div class="table-wrap changes-table-wrap" tabindex="0" role="region" aria-label="Recent content changes">
               <table class="data-table">
                 <thead>
                   <tr>
@@ -224,17 +246,23 @@
                 </thead>
                 <tbody id="changes-tbody">
                   <tr>
-                    <td colspan="3" class="empty-cell">Loading recent changes…</td>
+                    <td colspan="3" class="empty-cell">Loading recent changes&hellip;</td>
                   </tr>
                 </tbody>
               </table>
             </div>
           </div>
 
-          <div class="panel">
-            <div class="panel-header">
-              <span class="panel-title">Unified Diff Viewer</span>
-              <span id="diff-meta" class="muted-meta">Select a revision</span>
+          <div class="panel diff-panel">
+            <div class="panel-header diff-panel-header">
+              <div class="diff-header-main">
+                <span class="panel-title">Unified Diff Viewer</span>
+                <span id="diff-meta" class="muted-meta diff-meta-text" title="Select a revision">Select a revision</span>
+              </div>
+              <div class="diff-header-actions">
+                <button type="button" id="btn-toggle-diff-wrap" class="btn btn-secondary btn-xs" aria-pressed="false">Wrap lines</button>
+                <button type="button" id="btn-copy-diff" class="btn btn-secondary btn-xs" disabled>Copy diff</button>
+              </div>
             </div>
             <div id="diff-viewer" class="diff-viewer">
               <div class="empty-state">No revision selected.</div>
@@ -243,12 +271,25 @@
         </div>
 
         <div class="panel health-panel">
-          <div class="panel-header">
-            <span class="panel-title">Stale &amp; Error Pages</span>
-            <span id="health-count" class="muted-meta">0</span>
+          <div class="panel-header health-panel-header">
+            <div class="health-title-group">
+              <span class="panel-title">Stale &amp; Error Pages</span>
+              <span id="health-count" class="count-pill">0</span>
+            </div>
+            <div class="health-filter-bar">
+              <select id="health-source-select" class="input select-input input-sm" aria-label="Filter health pages by source">
+                <option value="">All sources</option>
+              </select>
+              <select id="health-status-select" class="input select-input input-sm" aria-label="Filter health pages by status">
+                <option value="">Stale &amp; Error</option>
+                <option value="error">Error only</option>
+                <option value="stale">Stale only</option>
+              </select>
+              <input type="search" id="health-search-input" class="input input-sm health-search-input" placeholder="Filter URI or error&hellip;" aria-label="Filter URI or error message">
+            </div>
           </div>
-          <div class="table-wrap">
-            <table class="data-table">
+          <div class="table-wrap" tabindex="0" role="region" aria-label="Stale and error pages">
+            <table class="data-table data-table-responsive" id="health-table">
               <thead>
                 <tr>
                   <th>Status</th>
@@ -257,14 +298,22 @@
                   <th>HTTP</th>
                   <th>Error Message</th>
                   <th>Last Checked</th>
+                  <th class="actions-col">Inspect</th>
                 </tr>
               </thead>
               <tbody id="health-tbody">
                 <tr>
-                  <td colspan="6" class="empty-cell">Checking vault health…</td>
+                  <td colspan="7" class="empty-cell">Checking vault health&hellip;</td>
                 </tr>
               </tbody>
             </table>
+          </div>
+          <div id="health-pagination" class="pagination-bar" hidden>
+            <span id="health-showing-meta" class="muted-meta"></span>
+            <div class="action-group">
+              <button type="button" id="btn-health-prev" class="btn btn-secondary btn-xs">Previous</button>
+              <button type="button" id="btn-health-next" class="btn btn-secondary btn-xs">Next</button>
+            </div>
           </div>
         </div>
       </section>
@@ -281,6 +330,19 @@
         <div class="panel sql-editor-panel">
           <div class="preset-bar" id="sql-presets" aria-label="Preset queries"></div>
 
+          <details class="schema-details">
+            <summary class="schema-summary">Schema quick reference (read-only views, tables &amp; FTS5)</summary>
+            <div class="schema-grid">
+              <div class="schema-item"><code>v_sources</code><span>id, name, kind, origin, status, active_pages, stale_pages, error_pages, total_words, last_synced_at</span></div>
+              <div class="schema-item"><code>v_recent_changes</code><span>page_id, source_name, uri, title, changed_at, unified_diff</span></div>
+              <div class="schema-item"><code>pages</code><span>id, source_id, uri, title, content_md, word_count, status, http_status, error_message, last_checked_at</span></div>
+              <div class="schema-item"><code>sections</code><span>id, page_id, heading, heading_path, level, content_md, word_count</span></div>
+              <div class="schema-item"><code>pages_fts</code><span>FTS5 virtual table on <code>title</code>, <code>content_md</code> (rowid = <code>pages.id</code>)</span></div>
+              <div class="schema-item"><code>sections_fts</code><span>FTS5 virtual table on <code>heading_path</code>, <code>content_md</code> (rowid = <code>sections.id</code>)</span></div>
+              <div class="schema-item"><code>sync_runs</code><span>id, source_id, status, pages_added, pages_updated, pages_unchanged, pages_stale, pages_failed, started_at</span></div>
+            </div>
+          </details>
+
           <form id="sql-form" class="sql-form">
             <label for="sql-input" class="sr-only">Read-only SQL query</label>
             <textarea id="sql-input" class="sql-textarea" rows="5" spellcheck="false"></textarea>
@@ -288,13 +350,17 @@
               <div class="sql-controls">
                 <label class="field-inline" for="sql-limit">
                   <span class="field-label">Row limit</span>
-                  <select id="sql-limit" class="input input-sm">
+                  <select id="sql-limit" class="input select-input input-sm">
                     <option value="10">10</option>
                     <option value="50" selected>50</option>
                     <option value="200">200</option>
+                    <option value="500">500</option>
                   </select>
                 </label>
-                <button type="submit" id="btn-run-sql" class="btn btn-primary">Run Query</button>
+                <button type="submit" id="btn-run-sql" class="btn btn-primary">
+                  <span>Run Query</span>
+                  <kbd class="kbd-hint" aria-hidden="true">&#8984; Enter</kbd>
+                </button>
               </div>
               <div id="sql-meta" class="muted-meta" role="status" aria-live="polite">Ready</div>
             </div>
@@ -305,7 +371,14 @@
         </div>
 
         <div class="panel sql-results-panel">
-          <div class="table-wrap" id="sql-results-wrap">
+          <div class="panel-header">
+            <span class="panel-title">Query Results</span>
+            <div class="action-group">
+              <button type="button" id="btn-copy-sql-csv" class="btn btn-secondary btn-xs" disabled>Copy CSV</button>
+              <button type="button" id="btn-download-sql-json" class="btn btn-secondary btn-xs" disabled>Export JSON</button>
+            </div>
+          </div>
+          <div class="table-wrap" id="sql-results-wrap" tabindex="0" role="region" aria-label="SQL query results">
             <div class="empty-state">Run a query to see results.</div>
           </div>
         </div>
@@ -316,7 +389,7 @@
   <div id="pages-tooltip" class="pages-tooltip" popover="hint" role="tooltip"></div>
 
   <!-- Add Source Modal -->
-  <dialog id="add-source-dialog" class="modal" aria-labelledby="add-source-title">
+  <dialog id="add-source-dialog" class="modal" closedby="any" aria-labelledby="add-source-title">
     <form id="add-source-form" class="modal-card" method="dialog">
       <div class="modal-header">
         <h2 id="add-source-title">Add Source</h2>
@@ -373,6 +446,28 @@
         <button type="submit" id="btn-submit-add-source" class="btn btn-primary">Add &amp; Sync</button>
       </div>
     </form>
+  </dialog>
+
+  <!-- Confirm Delete Source Modal -->
+  <dialog id="confirm-delete-dialog" class="modal modal-sm" closedby="any" aria-labelledby="confirm-delete-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="confirm-delete-title">Remove Source</h2>
+        <button type="button" id="btn-close-confirm-delete" class="btn btn-ghost btn-sm btn-icon" aria-label="Close confirmation dialog">
+          <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M18 6 6 18"></path>
+            <path d="m6 6 12 12"></path>
+          </svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <p class="confirm-body-text">Remove <strong id="confirm-delete-name"></strong> and all of its indexed pages and revisions from this vault?</p>
+      </div>
+      <div class="modal-footer">
+        <button type="button" id="btn-cancel-confirm-delete" class="btn btn-secondary">Cancel</button>
+        <button type="button" id="btn-confirm-delete-source" class="btn btn-danger-solid">Remove Source</button>
+      </div>
+    </div>
   </dialog>
 
   <script src="/app.js" defer></script>
